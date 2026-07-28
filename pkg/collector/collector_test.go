@@ -33,8 +33,7 @@ func newTestCollector(client OVSClient) *testPMDCollector {
 }
 
 type testPMDCollector struct {
-	client       OVSClient
-	scrapeErrors prometheus.Counter
+	client OVSClient
 }
 
 func init() {
