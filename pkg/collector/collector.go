@@ -6,11 +6,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/openshift/ovs-pmd-exporter/pkg/ovsclient"
 	"github.com/openshift/ovs-pmd-exporter/pkg/parser"
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/klog/v2"
 )
+
+type OVSClient interface {
+	GetDatapathType() (string, error)
+	GetPMDRxqShow() (string, error)
+}
 
 var (
 	assignedQueuesDesc = prometheus.NewDesc(
@@ -56,13 +60,13 @@ var (
 )
 
 type PMDCollector struct {
-	client       *ovsclient.Client
+	client       OVSClient
 	scrapeErrors prometheus.Counter
 	ready        atomic.Bool
 	mu           sync.Mutex
 }
 
-func New(client *ovsclient.Client) *PMDCollector {
+func New(client OVSClient) *PMDCollector {
 	return &PMDCollector{
 		client: client,
 		scrapeErrors: prometheus.NewCounter(prometheus.CounterOpts{

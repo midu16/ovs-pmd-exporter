@@ -9,7 +9,7 @@ NAMESPACE ?= openshift-ovs-pmd-exporter
 BUILDDIR ?= bin
 PLATFORMS ?= linux/amd64,linux/arm64,linux/ppc64le,linux/s390x
 
-.PHONY: all build test image image-multiarch push push-multiarch deploy undeploy clean lint manifest
+.PHONY: all build test test-cover image image-multiarch push push-multiarch deploy undeploy clean lint manifest
 
 all: build
 
@@ -26,6 +26,13 @@ test:
 		-w /src \
 		docker.io/golang:1.24-alpine \
 		go test -v ./...
+
+test-cover:
+	$(CONTAINER_ENGINE) run --rm \
+		-v $(CURDIR):/src:Z \
+		-w /src \
+		docker.io/golang:1.24-alpine \
+		sh -c 'go test -v -coverprofile=coverage.out ./... && go tool cover -func=coverage.out'
 
 image:
 	$(CONTAINER_ENGINE) build -t $(IMAGE) .
@@ -52,6 +59,7 @@ deploy:
 	KUBECONFIG=$(KUBECONFIG) $(OC) apply -f deploy/rbac.yaml
 	KUBECONFIG=$(KUBECONFIG) $(OC) apply -f deploy/daemonset.yaml
 	KUBECONFIG=$(KUBECONFIG) $(OC) apply -f deploy/servicemonitor.yaml
+	KUBECONFIG=$(KUBECONFIG) $(OC) apply -f manifests/
 
 undeploy:
 	KUBECONFIG=$(KUBECONFIG) $(OC) delete -f deploy/servicemonitor.yaml --ignore-not-found

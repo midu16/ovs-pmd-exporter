@@ -18,6 +18,31 @@ import (
 	"k8s.io/klog/v2"
 )
 
+type readinessChecker interface {
+	IsReady() bool
+}
+
+func newMux(reg *prometheus.Registry, rc readinessChecker) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if rc.IsReady() {
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ready"})
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "not ready"})
+		}
+	})
+	return mux
+}
+
 func main() {
 	listenAddr := flag.String("listen-address", ":9809", "Address to listen on for metrics and health endpoints")
 	ovsRunDir := flag.String("ovs-rundir", "/var/run/openvswitch", "OVS runtime directory")
@@ -31,25 +56,10 @@ func main() {
 	client := ovsclient.New(*ovsRunDir, *scrapeInterval)
 	pmdCollector := collector.New(client)
 
-	prometheus.MustRegister(pmdCollector)
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(pmdCollector)
 
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", promhttp.Handler())
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	})
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if pmdCollector.IsReady() {
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ready"})
-		} else {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "not ready"})
-		}
-	})
+	mux := newMux(reg, pmdCollector)
 
 	srv := &http.Server{
 		Addr:              *listenAddr,

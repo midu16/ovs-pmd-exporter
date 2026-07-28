@@ -1,0 +1,330 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-ovs-pmd
+  namespace: openshift-ovs-pmd-exporter
+  labels:
+    app.kubernetes.io/name: ovs-pmd-exporter
+    app.kubernetes.io/part-of: cnf-monitoring
+    console.openshift.io/dashboard: "true"
+data:
+  ovs-pmd-exporter.json: |
+    {
+      "annotations": {
+        "list": []
+      },
+      "description": "OVS DPDK Poll Mode Driver thread monitoring - RX queue assignments, usage, overhead, and alerting indicators",
+      "editable": false,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "panels": [
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+          "id": 100,
+          "title": "Overview",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [
+                { "options": { "0": { "color": "red", "text": "DOWN" }, "1": { "color": "green", "text": "UP" } }, "type": "value" }
+              ],
+              "thresholds": { "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] }
+            }
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 0, "y": 1 },
+          "id": 1,
+          "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+          "title": "Exporter Status",
+          "targets": [
+            { "expr": "ovs_pmd_up{instance=~\"$instance\"}", "legendFormat": "{{ instance }}" }
+          ],
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": { "steps": [{ "color": "blue", "value": null }] }
+            }
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 6, "y": 1 },
+          "id": 2,
+          "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+          "title": "Total Assigned Queues",
+          "targets": [
+            { "expr": "count(ovs_pmd_assigned_queues{instance=~\"$instance\"})", "legendFormat": "Queues" }
+          ],
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] }
+            }
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 12, "y": 1 },
+          "id": 3,
+          "options": { "colorMode": "background", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+          "title": "Total Scrape Errors",
+          "targets": [
+            { "expr": "sum(ovs_pmd_scrape_errors_total{instance=~\"$instance\"})", "legendFormat": "Errors" }
+          ],
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [
+                { "options": { "netdev": { "color": "purple", "text": "DPDK (netdev)" }, "system": { "color": "blue", "text": "Kernel (system)" } }, "type": "value" }
+              ],
+              "thresholds": { "steps": [{ "color": "blue", "value": null }] }
+            }
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 18, "y": 1 },
+          "id": 4,
+          "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+          "title": "Datapath Type",
+          "targets": [
+            { "expr": "ovs_pmd_datapath_type{instance=~\"$instance\"}", "legendFormat": "{{ type }}" }
+          ],
+          "type": "stat"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 },
+          "id": 101,
+          "title": "PMD Thread Usage",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "palette-classic" },
+              "custom": { "axisCenteredZero": false, "axisLabel": "Usage %", "fillOpacity": 10, "lineWidth": 2, "showPoints": "never" },
+              "max": 100,
+              "min": 0,
+              "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 85 }] },
+              "unit": "percent"
+            }
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+          "id": 5,
+          "options": { "legend": { "displayMode": "table", "placement": "right" }, "tooltip": { "mode": "multi" } },
+          "title": "RX Queue Usage per PMD Core",
+          "targets": [
+            { "expr": "ovs_pmd_rxq_usage_ratio{instance=~\"$instance\"}", "legendFormat": "{{ instance }}:core{{ core_id }}/{{ port }}:q{{ queue_id }}" }
+          ],
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "palette-classic" },
+              "custom": { "axisCenteredZero": false, "axisLabel": "Total Usage %", "fillOpacity": 20, "lineWidth": 2, "showPoints": "never" },
+              "max": 100,
+              "min": 0,
+              "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 85 }] },
+              "unit": "percent"
+            }
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+          "id": 6,
+          "options": { "legend": { "displayMode": "table", "placement": "right" }, "tooltip": { "mode": "multi" } },
+          "title": "Aggregate PMD Usage per Core",
+          "targets": [
+            { "expr": "sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio{instance=~\"$instance\"})", "legendFormat": "{{ instance }}:numa{{ numa_id }}/core{{ core_id }}" }
+          ],
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": { "align": "auto", "displayMode": "auto" },
+              "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 85 }] }
+            },
+            "overrides": [
+              { "matcher": { "id": "byName", "options": "Usage %" }, "properties": [{ "id": "custom.displayMode", "value": "color-background" }, { "id": "thresholds", "value": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 85 }] } }] },
+              { "matcher": { "id": "byName", "options": "Enabled" }, "properties": [{ "id": "mappings", "value": [{ "options": { "0": { "color": "red", "text": "No" }, "1": { "color": "green", "text": "Yes" } }, "type": "value" }] }] }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 24, "x": 0, "y": 14 },
+          "id": 7,
+          "options": { "footer": { "enablePagination": true } },
+          "title": "Queue Assignment Table",
+          "targets": [
+            { "expr": "ovs_pmd_assigned_queues{instance=~\"$instance\"}", "format": "table", "instant": true }
+          ],
+          "transformations": [
+            { "id": "organize", "options": { "excludeByName": { "Time": true, "__name__": true, "job": true }, "renameByName": { "Value": "Assigned", "core_id": "Core", "instance": "Node", "numa_id": "NUMA", "port": "Port", "queue_id": "Queue" } } }
+          ],
+          "type": "table"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
+          "id": 102,
+          "title": "Thread Health",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "max": 100,
+              "min": 0,
+              "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 15 }, { "color": "red", "value": 30 }] },
+              "unit": "percent"
+            }
+          },
+          "gridPos": { "h": 6, "w": 8, "x": 0, "y": 23 },
+          "id": 8,
+          "options": { "orientation": "horizontal", "reduceOptions": { "calcs": ["lastNotNull"] }, "showThresholdLabels": false, "showThresholdMarkers": true },
+          "title": "PMD Overhead per Core",
+          "targets": [
+            { "expr": "ovs_pmd_cpu_overhead{instance=~\"$instance\"}", "legendFormat": "{{ instance }}:core{{ core_id }}" }
+          ],
+          "type": "gauge"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": { "steps": [{ "color": "blue", "value": null }] }
+            }
+          },
+          "gridPos": { "h": 6, "w": 8, "x": 8, "y": 23 },
+          "id": 9,
+          "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+          "title": "Isolated / Non-Isolated Cores",
+          "targets": [
+            { "expr": "count(ovs_pmd_cpu_isolated{instance=~\"$instance\"} == 1)", "legendFormat": "Isolated" },
+            { "expr": "count(ovs_pmd_cpu_isolated{instance=~\"$instance\"} == 0)", "legendFormat": "Non-Isolated" }
+          ],
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "palette-classic" },
+              "custom": { "axisCenteredZero": false, "axisLabel": "Duration (s)", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" },
+              "unit": "s"
+            }
+          },
+          "gridPos": { "h": 6, "w": 8, "x": 16, "y": 23 },
+          "id": 10,
+          "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+          "title": "Scrape Duration",
+          "targets": [
+            { "expr": "ovs_pmd_scrape_duration_seconds{instance=~\"$instance\"}", "legendFormat": "{{ instance }}" }
+          ],
+          "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 29 },
+          "id": 103,
+          "title": "Alerting Indicators",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] }
+            }
+          },
+          "gridPos": { "h": 5, "w": 8, "x": 0, "y": 30 },
+          "id": 11,
+          "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+          "title": "Cores Above 85% Threshold",
+          "targets": [
+            { "expr": "count(sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio{instance=~\"$instance\"}) > 85) or vector(0)", "legendFormat": "Saturated Cores" }
+          ],
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "palette-classic" },
+              "custom": { "axisCenteredZero": false, "axisLabel": "Imbalance %", "fillOpacity": 10, "lineWidth": 2, "showPoints": "never" },
+              "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 50 }] },
+              "unit": "percent"
+            }
+          },
+          "gridPos": { "h": 5, "w": 8, "x": 8, "y": 30 },
+          "id": 12,
+          "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+          "title": "Queue Imbalance (max - min usage per node)",
+          "targets": [
+            { "expr": "max by (instance) (sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio{instance=~\"$instance\"})) - min by (instance) (sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio{instance=~\"$instance\"}))", "legendFormat": "{{ instance }}" }
+          ],
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] }
+            }
+          },
+          "gridPos": { "h": 5, "w": 8, "x": 16, "y": 30 },
+          "id": 13,
+          "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+          "title": "Disabled Queues",
+          "targets": [
+            { "expr": "count(ovs_pmd_rxq_enabled{instance=~\"$instance\"} == 0) or vector(0)", "legendFormat": "Disabled" }
+          ],
+          "type": "stat"
+        }
+      ],
+      "schemaVersion": 39,
+      "tags": ["ovs", "dpdk", "pmd", "cnf", "networking"],
+      "templating": {
+        "list": [
+          {
+            "current": {},
+            "hide": 0,
+            "includeAll": false,
+            "name": "datasource",
+            "options": [],
+            "query": "prometheus",
+            "type": "datasource"
+          },
+          {
+            "allValue": ".*",
+            "current": {},
+            "datasource": { "type": "prometheus", "uid": "${datasource}" },
+            "definition": "label_values(ovs_pmd_up, instance)",
+            "hide": 0,
+            "includeAll": true,
+            "multi": true,
+            "name": "instance",
+            "query": "label_values(ovs_pmd_up, instance)",
+            "type": "query"
+          }
+        ]
+      },
+      "time": { "from": "now-1h", "to": "now" },
+      "title": "OVS PMD Exporter",
+      "uid": "ovs-pmd-exporter"
+    }

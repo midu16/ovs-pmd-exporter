@@ -1,0 +1,109 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ovs-pmd-exporter
+  namespace: openshift-ovs-pmd-exporter
+  labels:
+    app.kubernetes.io/name: ovs-pmd-exporter
+    app.kubernetes.io/part-of: cnf-monitoring
+spec:
+  groups:
+    - name: ovs-pmd-recording-rules
+      rules:
+        - record: instance:ovs_pmd_rxq_usage_total:sum
+          expr: |
+            sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio)
+
+        - record: instance:ovs_pmd_assigned_queues:count
+          expr: |
+            count by (numa_id, core_id, instance) (ovs_pmd_assigned_queues)
+
+        - record: instance:ovs_pmd_rxq_usage_max:max
+          expr: |
+            max by (instance) (
+              sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio)
+            )
+
+        - record: instance:ovs_pmd_rxq_usage_min:min
+          expr: |
+            min by (instance) (
+              sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio)
+            )
+
+    - name: ovs-pmd-alerts
+      rules:
+        - alert: OVSPMDThreadSaturated
+          expr: |
+            sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio) > 85
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "PMD thread on {{ $labels.instance }} core {{ $labels.core_id }} is saturated ({{ $value | humanize }}%)"
+            description: >-
+              PMD thread on NUMA {{ $labels.numa_id }} core {{ $labels.core_id }}
+              has sustained >85% usage for 5 minutes. Packet drops are imminent.
+              Consider running ovs-appctl dpif-netdev/pmd-rxq-rebalance or
+              adding more PMD cores via PerformanceProfile pmd-cpu-mask.
+            runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/OVSPMDThreadSaturated.md
+
+        - alert: OVSPMDQueueImbalance
+          expr: |
+            (
+              max by (instance) (
+                sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio)
+              )
+              -
+              min by (instance) (
+                sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio)
+              )
+            ) > 50
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "PMD queue imbalance on {{ $labels.instance }} (delta {{ $value | humanize }}%)"
+            description: >-
+              The difference between the most and least loaded PMD threads on
+              {{ $labels.instance }} exceeds 50% for 15 minutes. Run
+              ovs-appctl dpif-netdev/pmd-rxq-rebalance to redistribute queues.
+            runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/OVSPMDQueueImbalance.md
+
+        - alert: OVSPMDExporterDown
+          expr: ovs_pmd_up == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OVS PMD exporter on {{ $labels.instance }} cannot scrape OVS"
+            description: >-
+              The ovs-pmd-exporter on {{ $labels.instance }} has failed to
+              scrape OVS for 5 minutes. Check ovs-vswitchd status and
+              /var/run/openvswitch/db.sock accessibility.
+            runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/OVSPMDExporterDown.md
+
+        - alert: OVSPMDQueueDisabled
+          expr: ovs_pmd_rxq_enabled == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Disabled RX queue on {{ $labels.instance }} port {{ $labels.port }} queue {{ $labels.queue_id }}"
+            description: >-
+              RX queue {{ $labels.queue_id }} on port {{ $labels.port }} is disabled
+              on {{ $labels.instance }}. This queue is not processing any traffic.
+              Investigate with ovs-appctl dpif-netdev/pmd-rxq-show.
+            runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/OVSPMDQueueDisabled.md
+
+        - alert: OVSPMDScrapeErrors
+          expr: rate(ovs_pmd_scrape_errors_total[5m]) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OVS PMD exporter on {{ $labels.instance }} is experiencing scrape errors"
+            description: >-
+              The ovs-pmd-exporter on {{ $labels.instance }} has been reporting
+              scrape errors for 10 minutes. Check ovs-vswitchd connectivity and
+              exporter logs.
+            runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/OVSPMDScrapeErrors.md

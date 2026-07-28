@@ -16,9 +16,20 @@ const (
 	DatapathNetdev = "netdev"
 )
 
+type CommandRunner interface {
+	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+type execRunner struct{}
+
+func (e *execRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
 type Client struct {
 	runDir        string
 	scrapeSeconds int
+	runner        CommandRunner
 
 	mu            sync.RWMutex
 	datapathType  string
@@ -29,6 +40,15 @@ func New(runDir string, scrapeSeconds int) *Client {
 	return &Client{
 		runDir:        runDir,
 		scrapeSeconds: scrapeSeconds,
+		runner:        &execRunner{},
+	}
+}
+
+func NewWithRunner(runDir string, scrapeSeconds int, runner CommandRunner) *Client {
+	return &Client{
+		runDir:        runDir,
+		scrapeSeconds: scrapeSeconds,
+		runner:        runner,
 	}
 }
 
@@ -102,8 +122,7 @@ func (c *Client) runOVSVsctl(ctx context.Context, args ...string) (string, error
 func (c *Client) runCommand(ctx context.Context, name string, args ...string) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		cmd := exec.CommandContext(ctx, name, args...)
-		out, err := cmd.CombinedOutput()
+		out, err := c.runner.Run(ctx, name, args...)
 		if err == nil {
 			return string(out), nil
 		}

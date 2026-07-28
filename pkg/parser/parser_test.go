@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"sync"
 	"testing"
 )
 
@@ -213,6 +214,194 @@ pmd thread numa_id 1 core_id 10:
 				},
 			},
 		},
+		{
+			name: "CRLF line endings",
+			input: "Displaying last 60 seconds pmd usage %\r\npmd thread numa_id 0 core_id 4:\r\n  isolated : false\r\n  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 50 %\r\n  overhead: 10 %\r\n",
+			expected: []PMDThread{
+				{
+					NumaID:   0,
+					CoreID:   4,
+					Isolated: false,
+					RxQueues: []RxQueue{
+						{Port: "dpdk0", QueueID: 0, Enabled: true, Usage: 50, UsageAvail: true},
+					},
+					Overhead:      10,
+					OverheadAvail: true,
+				},
+			},
+		},
+		{
+			name: "fractional usage values",
+			input: `Displaying last 60 seconds pmd usage %
+pmd thread numa_id 0 core_id 4:
+  isolated : false
+  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 70.5 %
+  overhead: 11.3 %`,
+			expected: []PMDThread{
+				{
+					NumaID:   0,
+					CoreID:   4,
+					Isolated: false,
+					RxQueues: []RxQueue{
+						{Port: "dpdk0", QueueID: 0, Enabled: true, Usage: 70.5, UsageAvail: true},
+					},
+					Overhead:      11.3,
+					OverheadAvail: true,
+				},
+			},
+		},
+		{
+			name: "extra blank lines between sections",
+			input: `Displaying last 60 seconds pmd usage %
+
+pmd thread numa_id 0 core_id 4:
+  isolated : false
+
+  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 30 %
+
+  overhead: 5 %
+
+pmd thread numa_id 0 core_id 6:
+  isolated : false
+  port: dpdk1             queue-id:  0 (enabled)   pmd usage: 20 %
+  overhead: 3 %`,
+			expected: []PMDThread{
+				{
+					NumaID:   0,
+					CoreID:   4,
+					Isolated: false,
+					RxQueues: []RxQueue{
+						{Port: "dpdk0", QueueID: 0, Enabled: true, Usage: 30, UsageAvail: true},
+					},
+					Overhead:      5,
+					OverheadAvail: true,
+				},
+				{
+					NumaID:   0,
+					CoreID:   6,
+					Isolated: false,
+					RxQueues: []RxQueue{
+						{Port: "dpdk1", QueueID: 0, Enabled: true, Usage: 20, UsageAvail: true},
+					},
+					Overhead:      3,
+					OverheadAvail: true,
+				},
+			},
+		},
+		{
+			name: "malformed lines mixed with valid",
+			input: `Displaying last 60 seconds pmd usage %
+pmd thread numa_id 0 core_id 4:
+  isolated : false
+  some garbage text that should be ignored
+  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 40 %
+  more nonsense
+  overhead: 6 %`,
+			expected: []PMDThread{
+				{
+					NumaID:   0,
+					CoreID:   4,
+					Isolated: false,
+					RxQueues: []RxQueue{
+						{Port: "dpdk0", QueueID: 0, Enabled: true, Usage: 40, UsageAvail: true},
+					},
+					Overhead:      6,
+					OverheadAvail: true,
+				},
+			},
+		},
+		{
+			name: "high queue and NUMA IDs",
+			input: `Displaying last 60 seconds pmd usage %
+pmd thread numa_id 3 core_id 127:
+  isolated : false
+  port: dpdk0             queue-id: 15 (enabled)   pmd usage: 22 %
+  overhead: 1 %`,
+			expected: []PMDThread{
+				{
+					NumaID:   3,
+					CoreID:   127,
+					Isolated: false,
+					RxQueues: []RxQueue{
+						{Port: "dpdk0", QueueID: 15, Enabled: true, Usage: 22, UsageAvail: true},
+					},
+					Overhead:      1,
+					OverheadAvail: true,
+				},
+			},
+		},
+		{
+			name:     "whitespace-only input",
+			input:    "   \n  \n  ",
+			expected: nil,
+		},
+		{
+			name: "trailing newlines",
+			input: `Displaying last 60 seconds pmd usage %
+pmd thread numa_id 0 core_id 4:
+  isolated : false
+  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 50 %
+  overhead: 10 %
+
+
+`,
+			expected: []PMDThread{
+				{
+					NumaID:   0,
+					CoreID:   4,
+					Isolated: false,
+					RxQueues: []RxQueue{
+						{Port: "dpdk0", QueueID: 0, Enabled: true, Usage: 50, UsageAvail: true},
+					},
+					Overhead:      10,
+					OverheadAvail: true,
+				},
+			},
+		},
+		{
+			name: "zero overhead",
+			input: `Displaying last 60 seconds pmd usage %
+pmd thread numa_id 0 core_id 4:
+  isolated : false
+  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 10 %
+  overhead: 0 %`,
+			expected: []PMDThread{
+				{
+					NumaID:   0,
+					CoreID:   4,
+					Isolated: false,
+					RxQueues: []RxQueue{
+						{Port: "dpdk0", QueueID: 0, Enabled: true, Usage: 10, UsageAvail: true},
+					},
+					Overhead:      0,
+					OverheadAvail: true,
+				},
+			},
+		},
+		{
+			name: "mixed enabled and disabled in one PMD",
+			input: `Displaying last 60 seconds pmd usage %
+pmd thread numa_id 0 core_id 4:
+  isolated : false
+  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 50 %
+  port: dpdk0             queue-id:  1 (disabled)  pmd usage: 0 %
+  port: dpdk1             queue-id:  0 (enabled)   pmd usage: 30 %
+  overhead: 8 %`,
+			expected: []PMDThread{
+				{
+					NumaID:   0,
+					CoreID:   4,
+					Isolated: false,
+					RxQueues: []RxQueue{
+						{Port: "dpdk0", QueueID: 0, Enabled: true, Usage: 50, UsageAvail: true},
+						{Port: "dpdk0", QueueID: 1, Enabled: false, Usage: 0, UsageAvail: true},
+						{Port: "dpdk1", QueueID: 0, Enabled: true, Usage: 30, UsageAvail: true},
+					},
+					Overhead:      8,
+					OverheadAvail: true,
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -264,4 +453,25 @@ pmd thread numa_id 1 core_id 10:
 			}
 		})
 	}
+}
+
+func TestParseConcurrency(t *testing.T) {
+	input := `Displaying last 60 seconds pmd usage %
+pmd thread numa_id 0 core_id 4:
+  isolated : false
+  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 70 %
+  overhead: 11 %`
+
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result := Parse(input)
+			if len(result) != 1 {
+				t.Errorf("expected 1 thread, got %d", len(result))
+			}
+		}()
+	}
+	wg.Wait()
 }
