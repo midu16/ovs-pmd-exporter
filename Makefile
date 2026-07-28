@@ -7,8 +7,9 @@ OC ?= ../prega/bin/oc
 KUBECONFIG ?= ../kubeconfig
 NAMESPACE ?= openshift-ovs-pmd-exporter
 BUILDDIR ?= bin
+PLATFORMS ?= linux/amd64,linux/arm64,linux/ppc64le,linux/s390x
 
-.PHONY: all build test image push deploy undeploy clean lint
+.PHONY: all build test image image-multiarch push push-multiarch deploy undeploy clean lint manifest
 
 all: build
 
@@ -29,8 +30,22 @@ test:
 image:
 	$(CONTAINER_ENGINE) build -t $(IMAGE) .
 
+image-multiarch: manifest
+	@for platform in $(subst $(,), ,$(PLATFORMS)); do \
+		echo "==> Building $$platform"; \
+		$(CONTAINER_ENGINE) build --platform $$platform \
+			--manifest $(IMAGE) .; \
+	done
+
+manifest:
+	-$(CONTAINER_ENGINE) manifest rm $(IMAGE) 2>/dev/null
+	$(CONTAINER_ENGINE) manifest create $(IMAGE)
+
 push:
 	$(CONTAINER_ENGINE) push $(IMAGE)
+
+push-multiarch:
+	$(CONTAINER_ENGINE) manifest push --all $(IMAGE) docker://$(IMAGE)
 
 deploy:
 	KUBECONFIG=$(KUBECONFIG) $(OC) apply -f deploy/namespace.yaml
@@ -53,3 +68,5 @@ lint:
 		-w /src \
 		docker.io/golangci/golangci-lint:latest \
 		golangci-lint run ./...
+
+, := ,
