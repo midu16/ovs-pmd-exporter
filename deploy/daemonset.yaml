@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ovs-pmd-exporter
+  namespace: openshift-ovs-pmd-exporter
+  labels:
+    app.kubernetes.io/name: ovs-pmd-exporter
+    app.kubernetes.io/part-of: cnf-monitoring
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ovs-pmd-exporter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ovs-pmd-exporter
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9809"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: ovs-pmd-exporter
+      hostNetwork: true
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: ovs-pmd-exporter
+          image: quay.io/midu/ovs-pmd-exporter:latest
+          args:
+            - --listen-address=:9809
+            - --ovs-rundir=/var/run/openvswitch
+            - --scrape-interval=60
+            - --v=2
+          ports:
+            - name: metrics
+              containerPort: 9809
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 9809
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9809
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: ovs-run
+              mountPath: /var/run/openvswitch
+              readOnly: true
+            - name: host-usr-bin
+              mountPath: /usr/bin/ovs-appctl
+              subPath: ovs-appctl
+              readOnly: true
+            - name: host-usr-bin
+              mountPath: /usr/bin/ovs-vsctl
+              subPath: ovs-vsctl
+              readOnly: true
+            - name: host-usr-lib64
+              mountPath: /usr/lib64
+              readOnly: true
+      volumes:
+        - name: ovs-run
+          hostPath:
+            path: /var/run/openvswitch
+            type: Directory
+        - name: host-usr-bin
+          hostPath:
+            path: /usr/bin
+            type: Directory
+        - name: host-usr-lib64
+          hostPath:
+            path: /usr/lib64
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ovs-pmd-exporter
+  namespace: openshift-ovs-pmd-exporter
+  labels:
+    app.kubernetes.io/name: ovs-pmd-exporter
+    app.kubernetes.io/part-of: cnf-monitoring
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: ovs-pmd-exporter
+  ports:
+    - name: metrics
+      port: 9809
+      targetPort: metrics
+      protocol: TCP

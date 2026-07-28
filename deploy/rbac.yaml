@@ -1,0 +1,34 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ovs-pmd-exporter
+  namespace: openshift-ovs-pmd-exporter
+  labels:
+    app.kubernetes.io/name: ovs-pmd-exporter
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ovs-pmd-exporter
+  labels:
+    app.kubernetes.io/name: ovs-pmd-exporter
+rules:
+  - apiGroups: ["security.openshift.io"]
+    resources: ["securitycontextconstraints"]
+    resourceNames: ["privileged"]
+    verbs: ["use"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ovs-pmd-exporter
+  labels:
+    app.kubernetes.io/name: ovs-pmd-exporter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ovs-pmd-exporter
+subjects:
+  - kind: ServiceAccount
+    name: ovs-pmd-exporter
+    namespace: openshift-ovs-pmd-exporter

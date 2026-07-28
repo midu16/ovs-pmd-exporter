@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-ovs-pmd-exporter
+  labels:
+    app.kubernetes.io/name: ovs-pmd-exporter
+    app.kubernetes.io/part-of: cnf-monitoring
+    openshift.io/cluster-monitoring: "true"

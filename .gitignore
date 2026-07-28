@@ -1,0 +1,11 @@
+bin/
+build/
+vendor/
+*.exe
+*.test
+*.out
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
