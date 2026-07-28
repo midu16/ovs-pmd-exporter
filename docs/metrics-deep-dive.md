@@ -116,38 +116,156 @@ Lines with `NOT AVAIL` are handled by a separate regex (`rxqNoUsageRe`) that cap
 
 ## Exporter Architecture
 
+```mermaid
+graph TB
+    subgraph cluster["OpenShift Cluster"]
+        subgraph prom["openshift-monitoring"]
+            Prometheus["Prometheus<br/>(platform monitoring)"]
+        end
+
+        subgraph ns["openshift-ovs-pmd-exporter namespace"]
+            SM["ServiceMonitor<br/>scrape: 30s"]
+            PR["PrometheusRule<br/>alerts + recording rules"]
+
+            subgraph ds["DaemonSet (per node)"]
+                subgraph exporter["ovs-pmd-exporter container"]
+                    subgraph http["HTTP Server :9809"]
+                        metrics["/metrics"]
+                        healthz["/healthz"]
+                        readyz["/readyz"]
+                    end
+
+                    subgraph collector["PMDCollector<br/>implements prometheus.Collector"]
+                        step1["1. GetDatapathType()<br/>cached 5 min"]
+                        step2["2. GetPMDRxqShow()<br/>retry 3x on Connection refused"]
+                        step3["3. parser.Parse(output)<br/>regex → []PMDThread"]
+                        step4["4. Emit metrics<br/>MustNewConstMetric()"]
+                    end
+                end
+
+                subgraph hostmounts["Host Mounts (read-only)"]
+                    socket["/var/run/openvswitch<br/>db.sock"]
+                    bins["/usr/bin<br/>ovs-appctl, ovs-vsctl"]
+                    libs["/usr/lib64<br/>shared libraries"]
+                end
+            end
+        end
+
+        subgraph host["Host Node (OVS)"]
+            vswitchd["ovs-vswitchd"]
+            subgraph dpdk["DPDK Datapath"]
+                pmd1["PMD Thread<br/>numa 0 core 4"]
+                pmd2["PMD Thread<br/>numa 0 core 6"]
+                pmd3["PMD Thread<br/>numa 1 core 10"]
+            end
+            subgraph nics["Physical NICs"]
+                nic1["dpdkphy0<br/>queue 0..N"]
+                nic2["dpdkphy1<br/>queue 0..N"]
+            end
+            subgraph vhosts["vHost Ports"]
+                vh1["dpdkvhost0"]
+                vh2["dpdkvhost1"]
+            end
+        end
+
+        GrafanaDash["Grafana Dashboard<br/>ConfigMap"]
+    end
+
+    Prometheus -->|"scrape /metrics"| metrics
+    SM -.->|"discovers"| metrics
+    PR -.->|"evaluated by"| Prometheus
+    GrafanaDash -.->|"visualizes"| Prometheus
+
+    metrics -->|"Collect()"| collector
+    healthz -->|"200 OK"| healthz
+    readyz -->|"200/503"| readyz
+
+    step1 -->|"ovs-vsctl get bridge<br/>br-int datapath_type"| bins
+    step2 -->|"ovs-appctl dpif-netdev<br/>pmd-rxq-show"| bins
+    step1 --> step2
+    step2 --> step3
+    step3 --> step4
+
+    bins -->|"Unix socket"| socket
+    socket -->|"IPC"| vswitchd
+
+    pmd1 -->|"polls"| nic1
+    pmd1 -->|"polls"| vh1
+    pmd2 -->|"polls"| nic2
+    pmd2 -->|"polls"| vh2
+    pmd3 -->|"polls"| nic1
+
+    style cluster fill:#1a1a2e,stroke:#16213e,color:#fff
+    style prom fill:#e74c3c22,stroke:#e74c3c,color:#fff
+    style ns fill:#2980b922,stroke:#2980b9,color:#fff
+    style ds fill:#27ae6022,stroke:#27ae60,color:#fff
+    style exporter fill:#8e44ad22,stroke:#8e44ad,color:#fff
+    style http fill:#f39c1222,stroke:#f39c12,color:#fff
+    style collector fill:#1abc9c22,stroke:#1abc9c,color:#fff
+    style hostmounts fill:#95a5a622,stroke:#95a5a6,color:#fff
+    style host fill:#e67e2222,stroke:#e67e22,color:#fff
+    style dpdk fill:#d3545422,stroke:#d35454,color:#fff
+    style nics fill:#3498db22,stroke:#3498db,color:#fff
+    style vhosts fill:#9b59b622,stroke:#9b59b6,color:#fff
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        ovs-pmd-exporter (per node)                        │
-│                                                                           │
-│  ┌──────────────────┐                                                     │
-│  │   HTTP Server     │ :9809                                              │
-│  │  ┌──────────────┐ │                                                    │
-│  │  │ /metrics     │─┼──▶ promhttp.Handler()                             │
-│  │  │ /healthz     │─┼──▶ {"status":"ok"} (always 200 if process runs)   │
-│  │  │ /readyz      │─┼──▶ 200 after first successful OVS scrape          │
-│  │  └──────────────┘ │                                                    │
-│  └────────┬─────────┘                                                    │
-│           │ Collect()                                                     │
-│  ┌────────▼─────────┐                                                     │
-│  │  PMD Collector    │ implements prometheus.Collector                     │
-│  │                   │                                                     │
-│  │  1. GetDatapathType() ──▶ ovs-vsctl get bridge br-int datapath_type   │
-│  │     └─ cached 5 min       └─ "system" → skip PMD scrape              │
-│  │                              └─ "netdev" → proceed                    │
-│  │                                                                        │
-│  │  2. GetPMDRxqShow() ──▶ ovs-appctl dpif-netdev/pmd-rxq-show          │
-│  │     └─ retry 3x on "Connection refused"                              │
-│  │                                                                        │
-│  │  3. parser.Parse(output) ──▶ []PMDThread                              │
-│  │                                                                        │
-│  │  4. Emit metrics via prometheus.MustNewConstMetric()                   │
-│  └──────────────────┘                                                     │
-│           │                                                               │
-│           ▼                                                               │
-│  /var/run/openvswitch/db.sock (hostPath volume, read-only)               │
-│  /usr/bin/ovs-appctl, ovs-vsctl (host binaries, read-only)              │
-└─────────────────────────────────────────────────────────────────────────────┘
+
+### Metric flow
+
+```mermaid
+flowchart LR
+    subgraph scrape["Prometheus Scrape"]
+        A["GET /metrics"]
+    end
+
+    subgraph collect["Collect() method"]
+        B{"GetDatapathType()"}
+        B -->|"system"| C["Emit:<br/>ovs_pmd_up 1<br/>ovs_pmd_datapath_type system"]
+        B -->|"netdev"| D["GetPMDRxqShow()"]
+        B -->|"error"| E["Emit:<br/>ovs_pmd_up 0<br/>scrape_errors++"]
+        D -->|"success"| F["parser.Parse()"]
+        D -->|"error"| G["Emit:<br/>ovs_pmd_up 0<br/>datapath_type netdev<br/>scrape_errors++"]
+        F --> H["Per PMD thread:<br/>cpu_isolated<br/>cpu_overhead"]
+        F --> I["Per RX queue:<br/>assigned_queues<br/>rxq_usage_ratio<br/>rxq_enabled"]
+        H --> J["Emit:<br/>ovs_pmd_up 1<br/>scrape_duration"]
+        I --> J
+    end
+
+    A --> B
+
+    style scrape fill:#2c3e5022,stroke:#2c3e50,color:#fff
+    style collect fill:#16a08522,stroke:#16a085,color:#fff
+```
+
+### Deployment topology
+
+```mermaid
+graph LR
+    subgraph cp["Control Plane Nodes"]
+        cp1["master-0<br/>ovs-pmd-exporter pod"]
+        cp2["master-1<br/>ovs-pmd-exporter pod"]
+        cp3["master-2<br/>ovs-pmd-exporter pod"]
+    end
+
+    subgraph workers["Worker Nodes"]
+        w1["worker-0<br/>ovs-pmd-exporter pod"]
+        w2["worker-1<br/>ovs-pmd-exporter pod"]
+    end
+
+    subgraph monitoring["openshift-monitoring"]
+        prom["Prometheus"]
+        grafana["Grafana / Console"]
+    end
+
+    prom -->|":9809/metrics"| cp1
+    prom -->|":9809/metrics"| cp2
+    prom -->|":9809/metrics"| cp3
+    prom -->|":9809/metrics"| w1
+    prom -->|":9809/metrics"| w2
+    grafana -->|"PromQL"| prom
+
+    style cp fill:#e74c3c22,stroke:#e74c3c,color:#fff
+    style workers fill:#3498db22,stroke:#3498db,color:#fff
+    style monitoring fill:#2ecc7122,stroke:#2ecc71,color:#fff
 ```
 
 ### Key design decisions
