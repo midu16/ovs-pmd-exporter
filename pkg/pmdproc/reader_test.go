@@ -109,7 +109,9 @@ nonvoluntary_ctxt_switches:	30
 func TestReadPMDStatsEmptyTaskDir(t *testing.T) {
 	procDir := t.TempDir()
 	taskDir := filepath.Join(procDir, "999", "task")
-	os.MkdirAll(taskDir, 0755)
+	if err := os.MkdirAll(taskDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 
 	stats, err := ReadPMDStats(procDir, 999)
 	if err != nil {
@@ -131,7 +133,9 @@ func TestReadPMDStatsPIDNotFound(t *testing.T) {
 func TestReadPMDStatsMissingStatusFile(t *testing.T) {
 	procDir := t.TempDir()
 	taskDir := filepath.Join(procDir, "999", "task", "1001")
-	os.MkdirAll(taskDir, 0755)
+	if err := os.MkdirAll(taskDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 
 	stats, err := ReadPMDStats(procDir, 999)
 	if err != nil {
@@ -152,7 +156,9 @@ voluntary_ctxt_switches:	150
 nonvoluntary_ctxt_switches:	25
 `
 		f := filepath.Join(t.TempDir(), "status")
-		os.WriteFile(f, []byte(content), 0644)
+		if err := os.WriteFile(f, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
 
 		stat, err := parseStatus(f)
 		if err != nil {
@@ -176,7 +182,9 @@ voluntary_ctxt_switches:	500
 nonvoluntary_ctxt_switches:	50
 `
 		f := filepath.Join(t.TempDir(), "status")
-		os.WriteFile(f, []byte(content), 0644)
+		if err := os.WriteFile(f, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
 
 		_, err := parseStatus(f)
 		if err != errNotPMD {

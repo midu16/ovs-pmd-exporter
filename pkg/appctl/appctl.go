@@ -21,7 +21,7 @@ func getPidFromFile(pidfile string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	buf, err := io.ReadAll(f)
 	if err != nil {
@@ -92,7 +92,7 @@ func Call(runDir, method string, dialer Dialer, args ...string) (string, error) 
 	}
 
 	client := rpc.NewClientWithCodec(NewClientCodec(conn))
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if args == nil {
 		args = make([]string, 0)

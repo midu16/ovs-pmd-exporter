@@ -32,7 +32,7 @@ func TestGetPidFromFile(t *testing.T) {
 			if _, err := f.WriteString(tt.content); err != nil {
 				t.Fatal(err)
 			}
-			f.Close()
+			_ = f.Close()
 
 			got, err := getPidFromFile(f.Name())
 			if tt.wantErr {
@@ -61,7 +61,9 @@ func TestGetPidFromFile(t *testing.T) {
 func TestGetPidFromCtlFiles(t *testing.T) {
 	t.Run("single match", func(t *testing.T) {
 		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, "ovs-vswitchd.42.ctl"), nil, 0600)
+		if err := os.WriteFile(filepath.Join(dir, "ovs-vswitchd.42.ctl"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 
 		pid, err := getPidFromCtlFiles(dir)
 		if err != nil {
@@ -74,8 +76,12 @@ func TestGetPidFromCtlFiles(t *testing.T) {
 
 	t.Run("multiple matches takes first valid", func(t *testing.T) {
 		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, "ovs-vswitchd.100.ctl"), nil, 0600)
-		os.WriteFile(filepath.Join(dir, "ovs-vswitchd.200.ctl"), nil, 0600)
+		if err := os.WriteFile(filepath.Join(dir, "ovs-vswitchd.100.ctl"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ovs-vswitchd.200.ctl"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 
 		pid, err := getPidFromCtlFiles(dir)
 		if err != nil {
@@ -96,7 +102,9 @@ func TestGetPidFromCtlFiles(t *testing.T) {
 
 	t.Run("non-matching ctl files", func(t *testing.T) {
 		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, "ovn-controller.99.ctl"), nil, 0600)
+		if err := os.WriteFile(filepath.Join(dir, "ovn-controller.99.ctl"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 
 		_, err := getPidFromCtlFiles(dir)
 		if err == nil {
@@ -108,7 +116,9 @@ func TestGetPidFromCtlFiles(t *testing.T) {
 func TestGetVswitchdPID(t *testing.T) {
 	t.Run("from pid file", func(t *testing.T) {
 		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, "ovs-vswitchd.pid"), []byte("555\n"), 0644)
+		if err := os.WriteFile(filepath.Join(dir, "ovs-vswitchd.pid"), []byte("555\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
 
 		pid, err := GetVswitchdPID(dir)
 		if err != nil {
@@ -121,7 +131,9 @@ func TestGetVswitchdPID(t *testing.T) {
 
 	t.Run("fallback to ctl files", func(t *testing.T) {
 		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, "ovs-vswitchd.777.ctl"), nil, 0600)
+		if err := os.WriteFile(filepath.Join(dir, "ovs-vswitchd.777.ctl"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 
 		pid, err := GetVswitchdPID(dir)
 		if err != nil {
@@ -143,12 +155,14 @@ func TestGetVswitchdPID(t *testing.T) {
 
 func TestCallWithMockDialer(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "ovs-vswitchd.pid"), []byte("1234\n"), 0644)
+	if err := os.WriteFile(filepath.Join(dir, "ovs-vswitchd.pid"), []byte("1234\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	serverConn, clientConn := net.Pipe()
 
 	go func() {
-		defer serverConn.Close()
+		defer func() { _ = serverConn.Close() }()
 		var req map[string]any
 		dec := json.NewDecoder(serverConn)
 		enc := json.NewEncoder(serverConn)
@@ -162,7 +176,7 @@ func TestCallWithMockDialer(t *testing.T) {
 			"result": "test output data",
 			"error":  nil,
 		}
-		enc.Encode(resp)
+		_ = enc.Encode(resp)
 	}()
 
 	dialer := func(network, address string) (net.Conn, error) {
@@ -187,7 +201,9 @@ func TestCallWithMockDialer(t *testing.T) {
 
 func TestCallDialError(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "ovs-vswitchd.pid"), []byte("1234\n"), 0644)
+	if err := os.WriteFile(filepath.Join(dir, "ovs-vswitchd.pid"), []byte("1234\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	dialer := func(network, address string) (net.Conn, error) {
 		return nil, fmt.Errorf("connection refused")
