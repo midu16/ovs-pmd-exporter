@@ -15,6 +15,10 @@ type mockClient struct {
 	dtErr        error
 	pmdOutput    string
 	pmdErr       error
+	perfOutput   string
+	perfErr      error
+	vswitchdPID  int
+	pidErr       error
 }
 
 func (m *mockClient) GetDatapathType() (string, error) {
@@ -23,6 +27,14 @@ func (m *mockClient) GetDatapathType() (string, error) {
 
 func (m *mockClient) GetPMDRxqShow() (string, error) {
 	return m.pmdOutput, m.pmdErr
+}
+
+func (m *mockClient) GetPMDPerfShow() (string, error) {
+	return m.perfOutput, m.perfErr
+}
+
+func (m *mockClient) GetVswitchdPID() (int, error) {
+	return m.vswitchdPID, m.pidErr
 }
 
 func TestCollectorMetricNames(t *testing.T) {
@@ -35,6 +47,8 @@ func TestCollectorMetricNames(t *testing.T) {
 		upDesc,
 		datapathTypeDesc,
 		scrapeDurationDesc,
+		ctxSwitchesDesc,
+		nonVolCtxSwitchesDesc,
 	}
 
 	expectedNames := []string{
@@ -46,6 +60,8 @@ func TestCollectorMetricNames(t *testing.T) {
 		"ovs_pmd_up",
 		"ovs_pmd_datapath_type",
 		"ovs_pmd_scrape_duration_seconds",
+		"ovs_pmd_context_switches",
+		"ovs_pmd_nonvol_context_switches",
 	}
 
 	for i, desc := range descs {
@@ -57,7 +73,7 @@ func TestCollectorMetricNames(t *testing.T) {
 }
 
 func TestDescribe(t *testing.T) {
-	col := New(&mockClient{})
+	col := New(&mockClient{}, "")
 	ch := make(chan *prometheus.Desc, 20)
 	col.Describe(ch)
 	close(ch)
@@ -66,21 +82,21 @@ func TestDescribe(t *testing.T) {
 	for range ch {
 		count++
 	}
-	if count != 9 {
-		t.Errorf("expected 9 descriptors, got %d", count)
+	if count != 11 {
+		t.Errorf("expected 11 descriptors, got %d", count)
 	}
 }
 
 func TestIsReady(t *testing.T) {
 	t.Run("initially not ready", func(t *testing.T) {
-		col := New(&mockClient{datapathType: "system"})
+		col := New(&mockClient{datapathType: "system"}, "")
 		if col.IsReady() {
 			t.Error("expected not ready initially")
 		}
 	})
 
 	t.Run("ready after successful collect", func(t *testing.T) {
-		col := New(&mockClient{datapathType: "system"})
+		col := New(&mockClient{datapathType: "system"}, "")
 
 		ch := make(chan prometheus.Metric, 100)
 		col.Collect(ch)
@@ -93,7 +109,7 @@ func TestIsReady(t *testing.T) {
 }
 
 func TestCollectKernelDatapath(t *testing.T) {
-	col := New(&mockClient{datapathType: "system"})
+	col := New(&mockClient{datapathType: "system"}, "")
 
 	expected := `
 		# HELP ovs_pmd_up 1 if the exporter successfully scraped OVS, 0 on error
@@ -125,7 +141,7 @@ pmd thread numa_id 1 core_id 8:
   port: dpdk2             queue-id:  0 (enabled)   pmd usage: 55 %
   overhead:  3 %`
 
-	col := New(&mockClient{datapathType: "netdev", pmdOutput: pmdOutput})
+	col := New(&mockClient{datapathType: "netdev", pmdOutput: pmdOutput, pidErr: fmt.Errorf("no pid")}, "")
 
 	expected := `
 		# HELP ovs_pmd_assigned_queues 1 if this RX queue is assigned to this PMD thread
@@ -171,7 +187,7 @@ pmd thread numa_id 1 core_id 8:
 }
 
 func TestCollectDatapathError(t *testing.T) {
-	col := New(&mockClient{dtErr: fmt.Errorf("connection refused")})
+	col := New(&mockClient{dtErr: fmt.Errorf("connection refused")}, "")
 
 	expected := `
 		# HELP ovs_pmd_up 1 if the exporter successfully scraped OVS, 0 on error
@@ -192,7 +208,7 @@ func TestCollectPMDRxqShowError(t *testing.T) {
 	col := New(&mockClient{
 		datapathType: "netdev",
 		pmdErr:       fmt.Errorf("appctl failed"),
-	})
+	}, "")
 
 	expected := `
 		# HELP ovs_pmd_up 1 if the exporter successfully scraped OVS, 0 on error
@@ -219,7 +235,7 @@ pmd thread numa_id 0 core_id 2:
   port: p0                queue-id:  0 (enabled)   pmd usage: NOT AVAIL
   overhead: NOT AVAIL`
 
-	col := New(&mockClient{datapathType: "netdev", pmdOutput: pmdOutput})
+	col := New(&mockClient{datapathType: "netdev", pmdOutput: pmdOutput, pidErr: fmt.Errorf("no pid")}, "")
 
 	expected := `
 		# HELP ovs_pmd_assigned_queues 1 if this RX queue is assigned to this PMD thread
@@ -250,7 +266,7 @@ pmd thread numa_id 0 core_id 5:
   port: dpdk0             queue-id:  1 (disabled)  pmd usage: 10 %
   overhead:  2 %`
 
-	col := New(&mockClient{datapathType: "netdev", pmdOutput: pmdOutput})
+	col := New(&mockClient{datapathType: "netdev", pmdOutput: pmdOutput, pidErr: fmt.Errorf("no pid")}, "")
 
 	expected := `
 		# HELP ovs_pmd_rxq_enabled 1 if this RX queue is enabled, 0 if disabled
@@ -270,7 +286,7 @@ pmd thread numa_id 1 core_id 3:
   isolated : false
   overhead: NOT AVAIL`
 
-	col := New(&mockClient{datapathType: "netdev", pmdOutput: pmdOutput})
+	col := New(&mockClient{datapathType: "netdev", pmdOutput: pmdOutput, pidErr: fmt.Errorf("no pid")}, "")
 
 	metrics := collectMetrics(t, col)
 
@@ -282,7 +298,7 @@ pmd thread numa_id 1 core_id 3:
 }
 
 func TestScrapeErrorsAccumulate(t *testing.T) {
-	col := New(&mockClient{dtErr: fmt.Errorf("fail")})
+	col := New(&mockClient{dtErr: fmt.Errorf("fail")}, "")
 
 	for i := 0; i < 3; i++ {
 		ch := make(chan prometheus.Metric, 100)
@@ -306,7 +322,7 @@ func TestScrapeErrorsAccumulate(t *testing.T) {
 }
 
 func TestCollectConcurrency(t *testing.T) {
-	col := New(&mockClient{datapathType: "system"})
+	col := New(&mockClient{datapathType: "system"}, "")
 
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
@@ -321,6 +337,40 @@ func TestCollectConcurrency(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestCollectContextSwitchesSkippedWhenNoProcDir(t *testing.T) {
+	pmdOutput := `pmd thread numa_id 0 core_id 4:
+  isolated : false
+  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 70 %`
+
+	col := New(&mockClient{datapathType: "netdev", pmdOutput: pmdOutput}, "")
+
+	metrics := collectMetrics(t, col)
+	for _, m := range metrics {
+		if strings.Contains(m, "context_switches") {
+			t.Errorf("should not emit context switch metrics without procDir, got %s", m)
+		}
+	}
+}
+
+func TestCollectContextSwitchesSkippedOnPIDError(t *testing.T) {
+	pmdOutput := `pmd thread numa_id 0 core_id 4:
+  isolated : false
+  port: dpdk0             queue-id:  0 (enabled)   pmd usage: 70 %`
+
+	col := New(&mockClient{
+		datapathType: "netdev",
+		pmdOutput:    pmdOutput,
+		pidErr:       fmt.Errorf("no PID"),
+	}, "/proc")
+
+	metrics := collectMetrics(t, col)
+	for _, m := range metrics {
+		if strings.Contains(m, "context_switches") {
+			t.Errorf("should not emit context switch metrics on PID error, got %s", m)
+		}
+	}
 }
 
 func collectMetrics(t *testing.T, col *PMDCollector) []string {

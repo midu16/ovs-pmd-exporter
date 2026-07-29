@@ -13,6 +13,7 @@ import (
 
 	"github.com/openshift/ovs-pmd-exporter/pkg/collector"
 	"github.com/openshift/ovs-pmd-exporter/pkg/ovsclient"
+	"github.com/openshift/ovs-pmd-exporter/pkg/perfcollector"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/klog/v2"
@@ -47,6 +48,7 @@ func main() {
 	listenAddr := flag.String("listen-address", ":9809", "Address to listen on for metrics and health endpoints")
 	ovsRunDir := flag.String("ovs-rundir", "/var/run/openvswitch", "OVS runtime directory")
 	scrapeInterval := flag.Int("scrape-interval", 60, "Seconds window for pmd-rxq-show -secs parameter")
+	procDir := flag.String("proc-dir", "/proc", "Path to procfs (use /host/proc when running in a container)")
 
 	klog.InitFlags(nil)
 	flag.Parse()
@@ -54,10 +56,12 @@ func main() {
 	klog.Infof("starting ovs-pmd-exporter on %s", *listenAddr)
 
 	client := ovsclient.New(*ovsRunDir, *scrapeInterval)
-	pmdCollector := collector.New(client)
+	pmdCollector := collector.New(client, *procDir)
+	perfCol := perfcollector.New(client)
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(pmdCollector)
+	reg.MustRegister(perfCol)
 
 	mux := newMux(reg, pmdCollector)
 

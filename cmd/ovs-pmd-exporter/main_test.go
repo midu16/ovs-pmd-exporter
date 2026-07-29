@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/openshift/ovs-pmd-exporter/pkg/collector"
+	"github.com/openshift/ovs-pmd-exporter/pkg/perfcollector"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -16,6 +18,10 @@ type mockOVSClient struct {
 	dtErr        error
 	pmdOutput    string
 	pmdErr       error
+	perfOutput   string
+	perfErr      error
+	vswitchdPID  int
+	pidErr       error
 }
 
 func (m *mockOVSClient) GetDatapathType() (string, error) {
@@ -26,10 +32,20 @@ func (m *mockOVSClient) GetPMDRxqShow() (string, error) {
 	return m.pmdOutput, m.pmdErr
 }
 
-func setupTestServer(client collector.OVSClient) (*http.ServeMux, *collector.PMDCollector) {
-	col := collector.New(client)
+func (m *mockOVSClient) GetPMDPerfShow() (string, error) {
+	return m.perfOutput, m.perfErr
+}
+
+func (m *mockOVSClient) GetVswitchdPID() (int, error) {
+	return m.vswitchdPID, m.pidErr
+}
+
+func setupTestServer(client *mockOVSClient) (*http.ServeMux, *collector.PMDCollector) {
+	col := collector.New(client, "")
+	perfCol := perfcollector.New(client)
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(col)
+	reg.MustRegister(perfCol)
 	mux := newMux(reg, col)
 	return mux, col
 }
@@ -123,6 +139,8 @@ func TestMetricsEndpoint(t *testing.T) {
 		"ovs_pmd_datapath_type",
 		"ovs_pmd_scrape_duration_seconds",
 		"ovs_pmd_scrape_errors_total",
+		"ovs_pmd_perf_up",
+		"ovs_pmd_perf_scrape_errors_total",
 	}
 
 	for _, m := range expectedMetrics {
@@ -162,6 +180,7 @@ pmd thread numa_id 0 core_id 4:
 	mux, _ := setupTestServer(&mockOVSClient{
 		datapathType: "netdev",
 		pmdOutput:    pmdOutput,
+		pidErr:       fmt.Errorf("no pid"),
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
@@ -178,6 +197,39 @@ pmd thread numa_id 0 core_id 4:
 		`ovs_pmd_rxq_enabled{core_id="4",numa_id="0",port="dpdk0",queue_id="0"} 1`,
 		`ovs_pmd_cpu_isolated{core_id="4",numa_id="0"} 0`,
 		`ovs_pmd_cpu_overhead{core_id="4",numa_id="0"} 11`,
+	}
+
+	for _, line := range expected {
+		if !strings.Contains(body, line) {
+			t.Errorf("expected /metrics to contain %q", line)
+		}
+	}
+}
+
+func TestMetricsWithPerfData(t *testing.T) {
+	perfOutput := `pmd thread numa_id 0 core_id 4:
+  Iterations:         1000
+  - Lost upcalls:     5
+  Rx packets:         2000`
+
+	mux, _ := setupTestServer(&mockOVSClient{
+		datapathType: "netdev",
+		pmdOutput:    "",
+		perfOutput:   perfOutput,
+		pidErr:       fmt.Errorf("no pid"),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+
+	expected := []string{
+		`ovs_pmd_total_iterations{core_id="4",numa_id="0"} 1000`,
+		`ovs_pmd_lost_upcalls{core_id="4",numa_id="0"} 5`,
+		`ovs_pmd_rx_packets{core_id="4",numa_id="0"} 2000`,
+		`ovs_pmd_perf_up 1`,
 	}
 
 	for _, line := range expected {

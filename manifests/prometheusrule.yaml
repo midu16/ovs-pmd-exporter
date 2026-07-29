@@ -30,6 +30,10 @@ spec:
               sum by (numa_id, core_id, instance) (ovs_pmd_rxq_usage_ratio)
             )
 
+        - record: instance:ovs_pmd_lost_upcalls:increase5m
+          expr: |
+            increase(ovs_pmd_lost_upcalls[5m])
+
     - name: ovs-pmd-alerts
       rules:
         - alert: OVSPMDThreadSaturated
@@ -79,7 +83,7 @@ spec:
             description: >-
               The ovs-pmd-exporter on {{ $labels.instance }} has failed to
               scrape OVS for 5 minutes. Check ovs-vswitchd status and
-              /var/run/openvswitch/db.sock accessibility.
+              /var/run/openvswitch socket accessibility.
             runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/OVSPMDExporterDown.md
 
         - alert: OVSPMDQueueDisabled
@@ -107,3 +111,34 @@ spec:
               scrape errors for 10 minutes. Check ovs-vswitchd connectivity and
               exporter logs.
             runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/OVSPMDScrapeErrors.md
+
+        - alert: OVSPMDLostUpcallsCritical
+          expr: |
+            increase(ovs_pmd_lost_upcalls[5m]) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "OVS PMD lost upcalls on {{ $labels.instance }} core {{ $labels.core_id }} (critical)"
+            description: >-
+              PMD thread on NUMA {{ $labels.numa_id }} core {{ $labels.core_id }}
+              has lost upcalls in the last 5 minutes. A lost upcall means the PMD
+              dropped the upcall entirely: no userspace handling, no flow install,
+              no retry. This is real, unrecoverable packet drop.
+            runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/OVSPMDLostUpcalls.md
+
+        - alert: OVSPMDNonVoluntaryContextSwitchesHigh
+          expr: |
+            increase(ovs_pmd_nonvol_context_switches[5m]) > 200
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "OVS PMD high non-voluntary context switches on {{ $labels.instance }} core {{ $labels.core_id }} (critical)"
+            description: >-
+              PMD thread on NUMA {{ $labels.numa_id }} core {{ $labels.core_id }}
+              has more than 200 non-voluntary context switches in the last 5 minutes.
+              High context switching indicates the PMD is being preempted, which can
+              cause packet drops. Check CPU isolation via PerformanceProfile and ensure
+              no other workloads share the PMD cores.
+            runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/OVSPMDContextSwitches.md

@@ -1,13 +1,13 @@
 package ovsclient
 
 import (
-	"context"
 	"fmt"
-	"os/exec"
+	"net"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/openshift/ovs-pmd-exporter/pkg/appctl"
 	"k8s.io/klog/v2"
 )
 
@@ -16,20 +16,21 @@ const (
 	DatapathNetdev = "netdev"
 )
 
-type CommandRunner interface {
-	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+type AppCtlCaller interface {
+	Call(runDir, method string, dialer appctl.Dialer, args ...string) (string, error)
 }
 
-type execRunner struct{}
+type defaultAppCtl struct{}
 
-func (e *execRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+func (d *defaultAppCtl) Call(runDir, method string, dialer appctl.Dialer, args ...string) (string, error) {
+	return appctl.Call(runDir, method, dialer, args...)
 }
 
 type Client struct {
 	runDir        string
 	scrapeSeconds int
-	runner        CommandRunner
+	appctl        AppCtlCaller
+	dialer        appctl.Dialer
 
 	mu            sync.RWMutex
 	datapathType  string
@@ -40,15 +41,16 @@ func New(runDir string, scrapeSeconds int) *Client {
 	return &Client{
 		runDir:        runDir,
 		scrapeSeconds: scrapeSeconds,
-		runner:        &execRunner{},
+		appctl:        &defaultAppCtl{},
+		dialer:        net.Dial,
 	}
 }
 
-func NewWithRunner(runDir string, scrapeSeconds int, runner CommandRunner) *Client {
+func NewWithAppCtl(runDir string, scrapeSeconds int, caller AppCtlCaller) *Client {
 	return &Client{
 		runDir:        runDir,
 		scrapeSeconds: scrapeSeconds,
-		runner:        runner,
+		appctl:        caller,
 	}
 }
 
@@ -61,19 +63,12 @@ func (c *Client) GetDatapathType() (string, error) {
 	}
 	c.mu.RUnlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	out, err := c.runOVSVsctl(ctx, "get", "bridge", "br-int", "datapath_type")
+	out, err := c.callWithRetry("dpif/show")
 	if err != nil {
 		return "", fmt.Errorf("failed to get datapath type: %w", err)
 	}
 
-	dt := strings.TrimSpace(out)
-	dt = strings.Trim(dt, "\"")
-	if dt == "" {
-		dt = DatapathKernel
-	}
+	dt := parseDatapathType(out)
 
 	c.mu.Lock()
 	c.datapathType = dt
@@ -82,6 +77,22 @@ func (c *Client) GetDatapathType() (string, error) {
 
 	klog.V(2).Infof("OVS datapath type: %s", dt)
 	return dt, nil
+}
+
+func parseDatapathType(output string) string {
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if idx := strings.Index(line, "@"); idx >= 0 {
+			dt := line[:idx]
+			if dt == DatapathNetdev || dt == DatapathKernel {
+				return dt
+			}
+		}
+	}
+	return DatapathKernel
 }
 
 func (c *Client) GetPMDRxqShow() (string, error) {
@@ -95,15 +106,12 @@ func (c *Client) GetPMDRxqShow() (string, error) {
 		return "", nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	args := []string{"dpif-netdev/pmd-rxq-show"}
+	var args []string
 	if c.scrapeSeconds > 0 {
 		args = append(args, fmt.Sprintf("-secs %d", c.scrapeSeconds))
 	}
 
-	out, err := c.runOVSAppCtl(ctx, args...)
+	out, err := c.callWithRetry("dpif-netdev/pmd-rxq-show", args...)
 	if err != nil {
 		return "", fmt.Errorf("pmd-rxq-show failed: %w", err)
 	}
@@ -111,34 +119,46 @@ func (c *Client) GetPMDRxqShow() (string, error) {
 	return out, nil
 }
 
-func (c *Client) runOVSAppCtl(ctx context.Context, args ...string) (string, error) {
-	return c.runCommand(ctx, "ovs-appctl", args...)
+func (c *Client) GetPMDPerfShow() (string, error) {
+	dt, err := c.GetDatapathType()
+	if err != nil {
+		return "", err
+	}
+
+	if dt != DatapathNetdev {
+		klog.V(3).Infof("datapath type is %q, skipping pmd-perf-show", dt)
+		return "", nil
+	}
+
+	out, err := c.callWithRetry("dpif-netdev/pmd-perf-show")
+	if err != nil {
+		return "", fmt.Errorf("pmd-perf-show failed: %w", err)
+	}
+
+	return out, nil
 }
 
-func (c *Client) runOVSVsctl(ctx context.Context, args ...string) (string, error) {
-	return c.runCommand(ctx, "ovs-vsctl", args...)
+func (c *Client) GetVswitchdPID() (int, error) {
+	return appctl.GetVswitchdPID(c.runDir)
 }
 
-func (c *Client) runCommand(ctx context.Context, name string, args ...string) (string, error) {
+func (c *Client) callWithRetry(method string, args ...string) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		out, err := c.runner.Run(ctx, name, args...)
+		out, err := c.appctl.Call(c.runDir, method, c.dialer, args...)
 		if err == nil {
-			return string(out), nil
+			return out, nil
 		}
 
-		lastErr = fmt.Errorf("%s %v: %w (output: %s)", name, args, err, strings.TrimSpace(string(out)))
+		lastErr = err
 
-		if !strings.Contains(string(out), "Connection refused") {
+		if !strings.Contains(err.Error(), "connection refused") &&
+			!strings.Contains(err.Error(), "no such file") {
 			return "", lastErr
 		}
 
-		klog.V(2).Infof("retrying %s (attempt %d/3): connection refused", name, attempt+1)
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(time.Duration(attempt+1) * time.Second):
-		}
+		klog.V(2).Infof("retrying %s (attempt %d/3): %v", method, attempt+1, err)
+		time.Sleep(time.Duration(attempt+1) * time.Second)
 	}
 	return "", lastErr
 }

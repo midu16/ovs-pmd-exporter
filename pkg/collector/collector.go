@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/openshift/ovs-pmd-exporter/pkg/parser"
+	"github.com/openshift/ovs-pmd-exporter/pkg/pmdproc"
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/klog/v2"
 )
@@ -14,6 +15,8 @@ import (
 type OVSClient interface {
 	GetDatapathType() (string, error)
 	GetPMDRxqShow() (string, error)
+	GetPMDPerfShow() (string, error)
+	GetVswitchdPID() (int, error)
 }
 
 var (
@@ -57,18 +60,30 @@ var (
 		"Time taken for the last OVS scrape",
 		nil, nil,
 	)
+	ctxSwitchesDesc = prometheus.NewDesc(
+		"ovs_pmd_context_switches",
+		"Voluntary context switches per PMD thread from /proc",
+		[]string{"numa_id", "core_id"}, nil,
+	)
+	nonVolCtxSwitchesDesc = prometheus.NewDesc(
+		"ovs_pmd_nonvol_context_switches",
+		"Non-voluntary context switches per PMD thread from /proc",
+		[]string{"numa_id", "core_id"}, nil,
+	)
 )
 
 type PMDCollector struct {
 	client       OVSClient
+	procDir      string
 	scrapeErrors prometheus.Counter
 	ready        atomic.Bool
 	mu           sync.Mutex
 }
 
-func New(client OVSClient) *PMDCollector {
+func New(client OVSClient, procDir string) *PMDCollector {
 	return &PMDCollector{
-		client: client,
+		client:  client,
+		procDir: procDir,
 		scrapeErrors: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "ovs_pmd_scrape_errors_total",
 			Help: "Total number of failed OVS scrapes",
@@ -89,6 +104,8 @@ func (c *PMDCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- upDesc
 	ch <- datapathTypeDesc
 	ch <- scrapeDurationDesc
+	ch <- ctxSwitchesDesc
+	ch <- nonVolCtxSwitchesDesc
 	c.scrapeErrors.Describe(ch)
 }
 
@@ -123,11 +140,13 @@ func (c *PMDCollector) Collect(ch chan<- prometheus.Metric) {
 
 	ch <- prometheus.MustNewConstMetric(upDesc, prometheus.GaugeValue, 1)
 
+	var pmdCoreIDs []int
 	if output != "" {
 		threads := parser.Parse(output)
 		for _, pmd := range threads {
 			numaID := strconv.Itoa(pmd.NumaID)
 			coreID := strconv.Itoa(pmd.CoreID)
+			pmdCoreIDs = append(pmdCoreIDs, pmd.CoreID)
 
 			isolated := 0.0
 			if pmd.Isolated {
@@ -157,6 +176,33 @@ func (c *PMDCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 
+	c.collectContextSwitches(ch, pmdCoreIDs)
+
 	c.scrapeErrors.Collect(ch)
 	ch <- prometheus.MustNewConstMetric(scrapeDurationDesc, prometheus.GaugeValue, time.Since(start).Seconds())
+}
+
+func (c *PMDCollector) collectContextSwitches(ch chan<- prometheus.Metric, pmdCoreIDs []int) {
+	if c.procDir == "" {
+		return
+	}
+
+	pid, err := c.client.GetVswitchdPID()
+	if err != nil {
+		klog.V(3).Infof("skipping context switch metrics: %v", err)
+		return
+	}
+
+	stats, err := pmdproc.ReadPMDStats(c.procDir, pid)
+	if err != nil {
+		klog.V(3).Infof("skipping context switch metrics: %v", err)
+		return
+	}
+
+	for coreID, stat := range stats {
+		coreStr := strconv.FormatUint(coreID, 10)
+		numaStr := "0"
+		ch <- prometheus.MustNewConstMetric(ctxSwitchesDesc, prometheus.CounterValue, float64(stat.CtxSwitches), numaStr, coreStr)
+		ch <- prometheus.MustNewConstMetric(nonVolCtxSwitchesDesc, prometheus.CounterValue, float64(stat.NonVolCtxSwitches), numaStr, coreStr)
+	}
 }

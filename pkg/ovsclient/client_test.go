@@ -1,52 +1,53 @@
 package ovsclient
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/openshift/ovs-pmd-exporter/pkg/appctl"
 )
 
-type mockRunner struct {
+type mockAppCtl struct {
 	calls   []mockCall
 	callIdx int
 	mu      sync.Mutex
 }
 
 type mockCall struct {
-	output []byte
+	output string
 	err    error
 }
 
-func (m *mockRunner) Run(_ context.Context, _ string, _ ...string) ([]byte, error) {
+func (m *mockAppCtl) Call(_ string, method string, _ appctl.Dialer, _ ...string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.callIdx >= len(m.calls) {
-		return nil, fmt.Errorf("unexpected call #%d", m.callIdx)
+		return "", fmt.Errorf("unexpected call #%d to method %s", m.callIdx, method)
 	}
 	call := m.calls[m.callIdx]
 	m.callIdx++
 	return call.output, call.err
 }
 
-type recordingRunner struct {
-	mockRunner
+type recordingAppCtl struct {
+	mockAppCtl
 	recorded []recordedCall
 }
 
 type recordedCall struct {
-	name string
-	args []string
+	method string
+	args   []string
 }
 
-func (r *recordingRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+func (r *recordingAppCtl) Call(runDir string, method string, dialer appctl.Dialer, args ...string) (string, error) {
 	r.mu.Lock()
 	argsCopy := make([]string, len(args))
 	copy(argsCopy, args)
-	r.recorded = append(r.recorded, recordedCall{name: name, args: argsCopy})
+	r.recorded = append(r.recorded, recordedCall{method: method, args: argsCopy})
 	r.mu.Unlock()
-	return r.mockRunner.Run(ctx, name, args...)
+	return r.mockAppCtl.Call(runDir, method, dialer, args...)
 }
 
 func TestNewClient(t *testing.T) {
@@ -57,14 +58,14 @@ func TestNewClient(t *testing.T) {
 	if c.scrapeSeconds != 60 {
 		t.Errorf("expected scrapeSeconds 60, got %d", c.scrapeSeconds)
 	}
-	if c.runner == nil {
-		t.Error("expected default runner, got nil")
+	if c.appctl == nil {
+		t.Error("expected default appctl, got nil")
 	}
 }
 
-func TestNewWithRunner(t *testing.T) {
-	r := &mockRunner{}
-	c := NewWithRunner("/tmp", 30, r)
+func TestNewWithAppCtl(t *testing.T) {
+	a := &mockAppCtl{}
+	c := NewWithAppCtl("/tmp", 30, a)
 	if c.runDir != "/tmp" {
 		t.Errorf("expected runDir /tmp, got %s", c.runDir)
 	}
@@ -82,41 +83,36 @@ func TestGetDatapathType(t *testing.T) {
 		wantErr  bool
 	}{
 		{
-			name:     "returns netdev",
-			output:   "netdev\n",
+			name:     "returns netdev from dpif/show",
+			output:   "netdev@ovs-netdev: hit:1234 missed:56\n  br-int:\n",
 			expected: DatapathNetdev,
 		},
 		{
-			name:     "returns system for empty",
+			name:     "returns system from dpif/show",
+			output:   "system@ovs-system: hit:1234 missed:56\n  br-int:\n",
+			expected: DatapathKernel,
+		},
+		{
+			name:     "returns system for empty output",
 			output:   "\n",
 			expected: DatapathKernel,
 		},
 		{
-			name:     "returns system for quoted empty",
-			output:   "\"\"\n",
+			name:     "returns system when no @ in output",
+			output:   "some unrecognized output\n",
 			expected: DatapathKernel,
 		},
 		{
-			name:     "strips quotes from netdev",
-			output:   "\"netdev\"\n",
-			expected: DatapathNetdev,
-		},
-		{
-			name:     "handles whitespace",
-			output:   "  netdev  \n",
-			expected: DatapathNetdev,
-		},
-		{
 			name:    "command failure",
-			err:     fmt.Errorf("exit status 1"),
+			err:     fmt.Errorf("rpc call dpif/show: connection refused"),
 			wantErr: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := &mockRunner{calls: []mockCall{{output: []byte(tt.output), err: tt.err}}}
-			c := NewWithRunner("/tmp", 60, r)
+			a := &mockAppCtl{calls: []mockCall{{output: tt.output, err: tt.err}}}
+			c := NewWithAppCtl("/tmp", 60, a)
 
 			dt, err := c.GetDatapathType()
 			if tt.wantErr {
@@ -136,10 +132,10 @@ func TestGetDatapathType(t *testing.T) {
 }
 
 func TestGetDatapathTypeCache(t *testing.T) {
-	r := &mockRunner{calls: []mockCall{
-		{output: []byte("netdev\n")},
+	a := &mockAppCtl{calls: []mockCall{
+		{output: "netdev@ovs-netdev: hit:0 missed:0\n"},
 	}}
-	c := NewWithRunner("/tmp", 60, r)
+	c := NewWithAppCtl("/tmp", 60, a)
 
 	dt1, err := c.GetDatapathType()
 	if err != nil {
@@ -157,20 +153,20 @@ func TestGetDatapathTypeCache(t *testing.T) {
 		t.Errorf("second call: expected netdev, got %s", dt2)
 	}
 
-	r.mu.Lock()
-	calls := r.callIdx
-	r.mu.Unlock()
+	a.mu.Lock()
+	calls := a.callIdx
+	a.mu.Unlock()
 	if calls != 1 {
-		t.Errorf("expected 1 runner call (cached), got %d", calls)
+		t.Errorf("expected 1 appctl call (cached), got %d", calls)
 	}
 }
 
 func TestGetDatapathTypeCacheExpiry(t *testing.T) {
-	r := &mockRunner{calls: []mockCall{
-		{output: []byte("netdev\n")},
-		{output: []byte("system\n")},
+	a := &mockAppCtl{calls: []mockCall{
+		{output: "netdev@ovs-netdev: hit:0 missed:0\n"},
+		{output: "system@ovs-system: hit:0 missed:0\n"},
 	}}
-	c := NewWithRunner("/tmp", 60, r)
+	c := NewWithAppCtl("/tmp", 60, a)
 
 	_, err := c.GetDatapathType()
 	if err != nil {
@@ -189,24 +185,24 @@ func TestGetDatapathTypeCacheExpiry(t *testing.T) {
 		t.Errorf("expected system after cache expiry, got %s", dt)
 	}
 
-	r.mu.Lock()
-	calls := r.callIdx
-	r.mu.Unlock()
+	a.mu.Lock()
+	calls := a.callIdx
+	a.mu.Unlock()
 	if calls != 2 {
-		t.Errorf("expected 2 runner calls after cache expiry, got %d", calls)
+		t.Errorf("expected 2 appctl calls after cache expiry, got %d", calls)
 	}
 }
 
 func TestGetPMDRxqShow(t *testing.T) {
 	t.Run("calls appctl on netdev", func(t *testing.T) {
 		pmdOutput := "pmd thread numa_id 0 core_id 4:\n  isolated : false\n"
-		r := &recordingRunner{
-			mockRunner: mockRunner{calls: []mockCall{
-				{output: []byte("netdev\n")},
-				{output: []byte(pmdOutput)},
+		a := &recordingAppCtl{
+			mockAppCtl: mockAppCtl{calls: []mockCall{
+				{output: "netdev@ovs-netdev: hit:0 missed:0\n"},
+				{output: pmdOutput},
 			}},
 		}
-		c := NewWithRunner("/tmp", 60, r)
+		c := NewWithAppCtl("/tmp", 60, a)
 
 		out, err := c.GetPMDRxqShow()
 		if err != nil {
@@ -216,24 +212,24 @@ func TestGetPMDRxqShow(t *testing.T) {
 			t.Errorf("expected PMD output, got %q", out)
 		}
 
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if len(r.recorded) != 2 {
-			t.Fatalf("expected 2 calls, got %d", len(r.recorded))
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if len(a.recorded) != 2 {
+			t.Fatalf("expected 2 calls, got %d", len(a.recorded))
 		}
-		if r.recorded[0].name != "ovs-vsctl" {
-			t.Errorf("first call: expected ovs-vsctl, got %s", r.recorded[0].name)
+		if a.recorded[0].method != "dpif/show" {
+			t.Errorf("first call: expected dpif/show, got %s", a.recorded[0].method)
 		}
-		if r.recorded[1].name != "ovs-appctl" {
-			t.Errorf("second call: expected ovs-appctl, got %s", r.recorded[1].name)
+		if a.recorded[1].method != "dpif-netdev/pmd-rxq-show" {
+			t.Errorf("second call: expected dpif-netdev/pmd-rxq-show, got %s", a.recorded[1].method)
 		}
 	})
 
 	t.Run("returns empty on kernel datapath", func(t *testing.T) {
-		r := &mockRunner{calls: []mockCall{
-			{output: []byte("\n")},
+		a := &mockAppCtl{calls: []mockCall{
+			{output: "system@ovs-system: hit:0 missed:0\n"},
 		}}
-		c := NewWithRunner("/tmp", 60, r)
+		c := NewWithAppCtl("/tmp", 60, a)
 
 		out, err := c.GetPMDRxqShow()
 		if err != nil {
@@ -245,22 +241,22 @@ func TestGetPMDRxqShow(t *testing.T) {
 	})
 
 	t.Run("includes -secs flag when scrapeSeconds > 0", func(t *testing.T) {
-		r := &recordingRunner{
-			mockRunner: mockRunner{calls: []mockCall{
-				{output: []byte("netdev\n")},
-				{output: []byte("output\n")},
+		a := &recordingAppCtl{
+			mockAppCtl: mockAppCtl{calls: []mockCall{
+				{output: "netdev@ovs-netdev: hit:0 missed:0\n"},
+				{output: "output\n"},
 			}},
 		}
-		c := NewWithRunner("/tmp", 30, r)
+		c := NewWithAppCtl("/tmp", 30, a)
 
 		_, err := c.GetPMDRxqShow()
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		appctlArgs := r.recorded[1].args
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		appctlArgs := a.recorded[1].args
 		found := false
 		for _, arg := range appctlArgs {
 			if arg == "-secs 30" {
@@ -273,22 +269,22 @@ func TestGetPMDRxqShow(t *testing.T) {
 	})
 
 	t.Run("omits -secs flag when scrapeSeconds is 0", func(t *testing.T) {
-		r := &recordingRunner{
-			mockRunner: mockRunner{calls: []mockCall{
-				{output: []byte("netdev\n")},
-				{output: []byte("output\n")},
+		a := &recordingAppCtl{
+			mockAppCtl: mockAppCtl{calls: []mockCall{
+				{output: "netdev@ovs-netdev: hit:0 missed:0\n"},
+				{output: "output\n"},
 			}},
 		}
-		c := NewWithRunner("/tmp", 0, r)
+		c := NewWithAppCtl("/tmp", 0, a)
 
 		_, err := c.GetPMDRxqShow()
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		appctlArgs := r.recorded[1].args
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		appctlArgs := a.recorded[1].args
 		for _, arg := range appctlArgs {
 			if arg == "-secs 0" {
 				t.Errorf("should not include -secs 0 in args, got %v", appctlArgs)
@@ -297,11 +293,11 @@ func TestGetPMDRxqShow(t *testing.T) {
 	})
 
 	t.Run("returns error on appctl failure", func(t *testing.T) {
-		r := &mockRunner{calls: []mockCall{
-			{output: []byte("netdev\n")},
-			{output: []byte("error output"), err: fmt.Errorf("exit status 1")},
+		a := &mockAppCtl{calls: []mockCall{
+			{output: "netdev@ovs-netdev: hit:0 missed:0\n"},
+			{err: fmt.Errorf("rpc call failed")},
 		}}
-		c := NewWithRunner("/tmp", 60, r)
+		c := NewWithAppCtl("/tmp", 60, a)
 
 		_, err := c.GetPMDRxqShow()
 		if err == nil {
@@ -310,10 +306,10 @@ func TestGetPMDRxqShow(t *testing.T) {
 	})
 
 	t.Run("returns error when GetDatapathType fails", func(t *testing.T) {
-		r := &mockRunner{calls: []mockCall{
-			{output: []byte("error"), err: fmt.Errorf("exit status 1")},
+		a := &mockAppCtl{calls: []mockCall{
+			{err: fmt.Errorf("rpc error")},
 		}}
-		c := NewWithRunner("/tmp", 60, r)
+		c := NewWithAppCtl("/tmp", 60, a)
 
 		_, err := c.GetPMDRxqShow()
 		if err == nil {
@@ -322,74 +318,111 @@ func TestGetPMDRxqShow(t *testing.T) {
 	})
 }
 
-func TestRunCommandRetry(t *testing.T) {
-	t.Run("succeeds on first attempt", func(t *testing.T) {
-		r := &mockRunner{calls: []mockCall{
-			{output: []byte("ok\n")},
+func TestGetPMDPerfShow(t *testing.T) {
+	t.Run("returns perf output on netdev", func(t *testing.T) {
+		perfOutput := "pmd thread numa_id 0 core_id 4:\n  Iterations: 1000\n"
+		a := &mockAppCtl{calls: []mockCall{
+			{output: "netdev@ovs-netdev: hit:0 missed:0\n"},
+			{output: perfOutput},
 		}}
-		c := NewWithRunner("/tmp", 60, r)
+		c := NewWithAppCtl("/tmp", 60, a)
 
-		ctx := context.Background()
-		out, err := c.runCommand(ctx, "test-cmd", "arg1")
+		out, err := c.GetPMDPerfShow()
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if out != "ok\n" {
-			t.Errorf("expected 'ok\\n', got %q", out)
+		if out != perfOutput {
+			t.Errorf("expected perf output, got %q", out)
+		}
+	})
+
+	t.Run("returns empty on kernel datapath", func(t *testing.T) {
+		a := &mockAppCtl{calls: []mockCall{
+			{output: "system@ovs-system: hit:0 missed:0\n"},
+		}}
+		c := NewWithAppCtl("/tmp", 60, a)
+
+		out, err := c.GetPMDPerfShow()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if out != "" {
+			t.Errorf("expected empty string, got %q", out)
+		}
+	})
+}
+
+func TestParseDatapathType(t *testing.T) {
+	tests := []struct {
+		name     string
+		output   string
+		expected string
+	}{
+		{"netdev datapath", "netdev@ovs-netdev: hit:1234 missed:56\n  br-int:\n", DatapathNetdev},
+		{"system datapath", "system@ovs-system: hit:0 missed:0\n  br-int:\n", DatapathKernel},
+		{"empty output", "", DatapathKernel},
+		{"no @ sign", "something else", DatapathKernel},
+		{"unknown prefix", "custom@something: hit:0 missed:0\n", DatapathKernel},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseDatapathType(tt.output)
+			if got != tt.expected {
+				t.Errorf("expected %q, got %q", tt.expected, got)
+			}
+		})
+	}
+}
+
+func TestCallWithRetry(t *testing.T) {
+	t.Run("succeeds on first attempt", func(t *testing.T) {
+		a := &mockAppCtl{calls: []mockCall{
+			{output: "ok"},
+		}}
+		c := NewWithAppCtl("/tmp", 60, a)
+
+		out, err := c.callWithRetry("test-method")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if out != "ok" {
+			t.Errorf("expected 'ok', got %q", out)
 		}
 	})
 
 	t.Run("retries on connection refused then succeeds", func(t *testing.T) {
-		r := &mockRunner{calls: []mockCall{
-			{output: []byte("Connection refused"), err: fmt.Errorf("exit status 1")},
-			{output: []byte("ok\n")},
+		a := &mockAppCtl{calls: []mockCall{
+			{err: fmt.Errorf("dial: connection refused")},
+			{output: "ok"},
 		}}
-		c := NewWithRunner("/tmp", 60, r)
+		c := NewWithAppCtl("/tmp", 60, a)
 
-		ctx := context.Background()
-		out, err := c.runCommand(ctx, "test-cmd")
+		out, err := c.callWithRetry("test-method")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if out != "ok\n" {
-			t.Errorf("expected 'ok\\n', got %q", out)
+		if out != "ok" {
+			t.Errorf("expected 'ok', got %q", out)
 		}
 	})
 
-	t.Run("does not retry on non-connection-refused error", func(t *testing.T) {
-		r := &mockRunner{calls: []mockCall{
-			{output: []byte("permission denied"), err: fmt.Errorf("exit status 1")},
+	t.Run("does not retry on non-connection error", func(t *testing.T) {
+		a := &mockAppCtl{calls: []mockCall{
+			{err: fmt.Errorf("permission denied")},
 		}}
-		c := NewWithRunner("/tmp", 60, r)
+		c := NewWithAppCtl("/tmp", 60, a)
 
-		ctx := context.Background()
-		_, err := c.runCommand(ctx, "test-cmd")
+		_, err := c.callWithRetry("test-method")
 		if err == nil {
 			t.Error("expected error, got nil")
 		}
 
-		r.mu.Lock()
-		calls := r.callIdx
-		r.mu.Unlock()
+		a.mu.Lock()
+		calls := a.callIdx
+		a.mu.Unlock()
 		if calls != 1 {
 			t.Errorf("expected 1 call (no retry), got %d", calls)
-		}
-	})
-
-	t.Run("context cancellation stops retry", func(t *testing.T) {
-		r := &mockRunner{calls: []mockCall{
-			{output: []byte("Connection refused"), err: fmt.Errorf("exit status 1")},
-			{output: []byte("Connection refused"), err: fmt.Errorf("exit status 1")},
-			{output: []byte("Connection refused"), err: fmt.Errorf("exit status 1")},
-		}}
-		c := NewWithRunner("/tmp", 60, r)
-
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-
-		_, err := c.runCommand(ctx, "test-cmd")
-		if err == nil {
-			t.Error("expected error, got nil")
 		}
 	})
 }
